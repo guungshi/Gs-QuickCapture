@@ -1,0 +1,12 @@
+
+# Python cache
+__pycache__/
+*.py[cod]
+
+# PyInstaller generated files
+build/
+dist/
+*.spec
+
+# External optional dependency
+ffmpeg.exe
