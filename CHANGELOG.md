@@ -1,6 +1,17 @@
 # Changelog
 
-## 1.00 - Unreleased
+## 1.01 - 2026-12-30
+
+### Fixed
+- Border edges now line up with the recorded area
+- Missing corners on thin borders
+- Thick dashes that looked like dots, and clipped right and bottom edges
+- Border and floating panel now appear in screenshots when not recording
+
+### Changed
+- "Rounded" is disabled for thin borders
+
+## 1.00 - 2026-12-29
 
 First public release.
 

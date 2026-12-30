@@ -2,7 +2,7 @@
 Setup: pip install PyAudioWPatch ; put ffmpeg.exe next to this file or on PATH.
 """
 
-import array, collections, ctypes, json, os, queue, re, shutil, subprocess, sys, threading, time, uuid, wave
+import array, math, collections, ctypes, json, os, queue, re, shutil, subprocess, sys, threading, time, uuid, wave
 import tkinter as tk
 from ctypes import wintypes
 from pathlib import Path
@@ -19,7 +19,7 @@ try:  # per-monitor DPI aware, so all coordinates are physical pixels
 except Exception:
     user32.SetProcessDPIAware()
 
-VERSION = "Version 1.00 · Updated 2026-12-28"
+VERSION = "Version 1.01 · Updated 2026-12-30"
 # Folder of the .exe when built, of the script otherwise
 HERE = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
 ICON = Path(getattr(sys, "_MEIPASS", HERE)) / "icon.ico"  # bundled inside the exe
@@ -337,11 +337,12 @@ DASH = 14  # length of each dash
 FADED, HOVER_DELAY = 0.35, 1.0  # idle opacity, seconds before turning solid
 
 
-def hide_from_capture(window):
-    """Ask Windows to leave a window out of screenshots and recordings."""
+def hide_from_capture(window, hidden=True):
+    """Leave a window out of screenshots and recordings, or show it in them again."""
     window.update_idletasks()
     hwnd = user32.GetAncestor(window.winfo_id(), 2)  # 2 = the real top-level window
-    return bool(user32.SetWindowDisplayAffinity(hwnd, 0x11))  # WDA_EXCLUDEFROMCAPTURE
+    affinity = 0x11 if hidden else 0  # WDA_EXCLUDEFROMCAPTURE or WDA_NONE
+    return bool(user32.SetWindowDisplayAffinity(hwnd, affinity))
 
 
 def set_window_icons(window):
@@ -383,56 +384,64 @@ class Overlay(tk.Toplevel):
         c, color = self.canvas, "#e5484d" if self.locked else "#30a46c"
         c.delete("all")
         t = WIDTHS.get(self.app.border_width.get(), T)
-        dash = DASH if self.app.border_type.get() == "Dashed" else 0
+        dashed = self.app.border_type.get() == "Dashed" and not self.hot
         if self.hot:
             t = T  # full width while hovered, so thin lines are easy to grab
+        rounded = self.app.border_rounded.get() and t > 2  # too thin to show a curve
 
-        rounded = self.app.border_rounded.get()
+        def fill(x1, y1, x2, y2):  # covers exactly x1..x2-1 by y1..y2-1
+            c.create_rectangle(x1, y1, x2, y2, fill=color, outline="", width=0)
 
-        def bar(x1, y1, x2, y2):
-            across = x2 - x1 > y2 - y1
-            start, end = (x1, x2) if across else (y1, y2)
-            if not dash or self.hot:
-                c.create_rectangle(x1, y1, x2, y2, fill=color, width=0)
-                return
-            for p in range(start, end, dash + 8):
-                q = min(p + dash, end)
-                if rounded:  # a thick line with round caps, kept inside the same length
-                    a, b = p + t / 2, max(p + t / 2, q - t / 2)
-                    middle = (y1 + y2) / 2 if across else (x1 + x2) / 2
-                    ends = (a, middle, b, middle) if across else (middle, a, middle, b)
-                    c.create_line(*ends, fill=color, width=t, capstyle="round")
+        def inset(radius, i):  # pixels to trim from row i of a curve
+            return radius - round(math.sqrt(radius**2 - (radius - i - 0.5) ** 2))
+
+        def dash_box(x1, y1, x2, y2):
+            r = min(x2 - x1, y2 - y1) // 2 if rounded else 0
+            fill(x1, y1 + r, x2, y2 - r)
+            for i in range(r):
+                trim = inset(r, i)
+                fill(x1 + trim, y1 + i, x2 - trim, y1 + i + 1)
+                fill(x1 + trim, y2 - i - 1, x2 - trim, y2 - i)
+
+        def side(start, end, fixed, across):
+            length = end - start
+            if not dashed:
+                pieces = [(start, end)]
+            else:  # every side begins and ends on a full dash, so corners are never missing
+                dash = max(12, 3 * t)
+                count = max(2, round((length + 8) / (dash + 8)))
+                dash = min(dash, length // count)
+                step = (length - dash) / (count - 1)
+                # measure the second half from the far end, so both halves mirror exactly
+                offsets = [
+                    round(n * step) if 2 * n < count else length - dash - round((count - 1 - n) * step)
+                    for n in range(count)
+                ]
+                pieces = [(start + o, start + o + dash) for o in offsets]
+            for a, b in pieces:
+                if across:
+                    dash_box(a, fixed, b, fixed + t) if dashed else fill(a, fixed, b, fixed + t)
                 else:
-                    box = (p, y1, q, y2) if across else (x1, p, x2, q)
-                    c.create_rectangle(*box, fill=color, width=0)
+                    dash_box(fixed, a, fixed + t, b) if dashed else fill(fixed, a, fixed + t, b)
 
-        # lines hug the captured area, on the outside of it
-        solid_rounded = rounded and (not dash or self.hot)
-        side = 0 if solid_rounded else t  # rounded solid borders get curved corners instead
-        for box in (
-            (T - side, T - t, W - T + side, T),
-            (T - side, H - T, W - T + side, H - T + t),
-            (T - t, T, T, H - T),
-            (W - T, T, W - T + t, H - T),
-        ):
-            bar(*box)
-        if solid_rounded:  # quarter circles: round outside, sharp at the recorded corner
-            for cx, cy, angle in ((T, T, 90), (W - T, T, 0), (T, H - T, 180), (W - T, H - T, 270)):
-                c.create_arc(
-                    cx - t,
-                    cy - t,
-                    cx + t,
-                    cy + t,
-                    start=angle,
-                    extent=90,
-                    style="pieslice",
-                    fill=color,
-                    outline=color,
-                )
-        if not self.locked:
-            for hx in (0, (W - T) // 2, W - T):
-                for hy in (0, (H - T) // 2, H - T):
-                    if (hx, hy) != ((W - T) // 2, (H - T) // 2):
+        # every line lies just outside the recorded area, which starts at (T, T)
+        corner = 0 if rounded and not dashed else t
+        side(T - corner, W - T + corner, T - t, True)
+        side(T - corner, W - T + corner, H - T, True)
+        side(T, H - T, T - t, False) if not dashed else side(T - t, H - T + t, T - t, False)
+        side(T, H - T, W - T, False) if not dashed else side(T - t, H - T + t, W - T, False)
+        if rounded and not dashed:  # round outside, sharp at the recorded corner
+            for i in range(t):
+                reach = t - inset(t, i)
+                for y in (T - t + i, H - T + t - i - 1):
+                    fill(T - reach, y, T, y + 1)
+                    fill(W - T, y, W - T + reach, y + 1)
+        if not self.locked:  # inner sides of the squares line up with the recorded area
+            near = 0
+            xs, ys = (near, (W - T) // 2, W - T - near), (near, (H - T) // 2, H - T - near)
+            for i, hx in enumerate(xs):
+                for j, hy in enumerate(ys):
+                    if (i, j) != (1, 1):
                         c.create_rectangle(
                             hx, hy, hx + T - 1, hy + T - 1, fill="white", outline=color
                         )
@@ -451,8 +460,9 @@ class Overlay(tk.Toplevel):
         zx, zy = axis(e.x, W), axis(e.y, H)
         return (zx, zy) if zx is not None and zy is not None else None
 
-    def exclude_from_capture(self):
-        self.hidden = hide_from_capture(self)
+    def exclude_from_capture(self, on=True):
+        ok = hide_from_capture(self, on)
+        self.hidden = on and ok
 
     def can_move(self):
         rec = self.app.rec
@@ -506,7 +516,7 @@ class Overlay(tk.Toplevel):
         over = (
             x - T <= p.x < x + w + T
             and y - T <= p.y < y + h + T
-            and not (x <= p.x < x + w and y <= p.y < y + h)
+            and not (x + T // 2 <= p.x < x + w - T // 2 and y + T // 2 <= p.y < y + h - T // 2)
         )
         now = time.monotonic()
         self.since = (self.since or now) if over and not self.drag else None
@@ -871,7 +881,7 @@ class Panel(tk.Toplevel):
     def show(self):
         self.reposition()
         self.deiconify()
-        hide_from_capture(self)
+        hide_from_capture(self, self.app.rec is not None)
 
 
 class App:
@@ -1138,6 +1148,9 @@ class App:
         self.border_rounded = tk.BooleanVar(value=self.cfg.get("border_rounded", True))
 
         def restyle(_=None):
+            self.rounded_box.state(
+                ["disabled" if self.border_width.get() == "Thin" else "!disabled"]
+            )
             self.overlay.place_region(*self.region)
             self.save_config()
 
@@ -1149,6 +1162,9 @@ class App:
         width_box = combo(border, self.border_width, ["Thick", "Medium", "Thin"], 0, 3)
         width_box.bind("<<ComboboxSelected>>", restyle)
         check(border, "Rounded", self.border_rounded, 1, command=restyle)
+        self.rounded_box = self.inputs[-1]
+        if self.border_width.get() == "Thin":
+            self.rounded_box.state(["disabled"])
         self.panel_button = button(
             region, "Show floating panel", self.toggle_panel, row=5, column=0, columnspan=4
         )
@@ -1512,9 +1528,11 @@ class App:
         for w in self.inputs:
             w.state(["disabled" if on else "!disabled"])
         self.overlay.locked = on
+        if not on and self.border_width.get() == "Thin":
+            self.rounded_box.state(["disabled"])
         self.overlay.place_region(*self.region)
-        if on:
-            self.overlay.exclude_from_capture()
+        self.overlay.exclude_from_capture(on)
+        hide_from_capture(self.panel, on)
 
     def toggle(self):
         if self.busy:
