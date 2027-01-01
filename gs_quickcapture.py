@@ -7,6 +7,7 @@ import tkinter as tk
 from ctypes import wintypes
 from pathlib import Path
 from tkinter import ttk, messagebox, simpledialog, filedialog
+from tkinter import font as tkfont
 
 try:
     import pyaudiowpatch as pyaudio
@@ -19,7 +20,7 @@ try:  # per-monitor DPI aware, so all coordinates are physical pixels
 except Exception:
     user32.SetProcessDPIAware()
 
-VERSION = "Version 1.01 · Updated 2026-12-30"
+VERSION = "Version 1.01 · Updated 2027-01-01"
 # Folder of the .exe when built, of the script otherwise
 HERE = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
 ICON = Path(getattr(sys, "_MEIPASS", HERE)) / "icon.ico"  # bundled inside the exe
@@ -414,7 +415,11 @@ class Overlay(tk.Toplevel):
                 step = (length - dash) / (count - 1)
                 # measure the second half from the far end, so both halves mirror exactly
                 offsets = [
-                    round(n * step) if 2 * n < count else length - dash - round((count - 1 - n) * step)
+                    (
+                        round(n * step)
+                        if 2 * n < count
+                        else length - dash - round((count - 1 - n) * step)
+                    )
                     for n in range(count)
                 ]
                 pieces = [(start + o, start + o + dash) for o in offsets]
@@ -802,7 +807,10 @@ class Shell:
 
         menu, sub = user32.CreatePopupMenu(), user32.CreatePopupMenu()
         for name in st["presets"]:
-            item(sub, name, lambda n=name: load(n))
+            if name == SEPARATOR:
+                sep(sub)
+            else:
+                item(sub, name, lambda n=name: load(n))
         item(menu, "Open folder", app.open_folder)
         item(menu, "Select save folder…", app.browse, idle)
         sep(menu)
@@ -834,8 +842,32 @@ class Shell:
             app.events.put(actions[chosen - 1])
 
 
+def plus_icon(color, size):
+    """A plus sign with round ends, in the border's colour."""
+    img = tk.PhotoImage(width=size, height=size)
+    low, mid, high, radius = size * 0.2, size / 2, size * 0.8, size * 0.14
+    for i in range(size):
+        for j in range(size):
+            x, y = i + 0.5, j + 0.5
+            across = (x - min(max(x, low), high)) ** 2 + (y - mid) ** 2
+            down = (x - mid) ** 2 + (y - min(max(y, low), high)) ** 2
+            if min(across, down) <= radius**2:
+                img.put(color, to=(i, j))
+    return img
+
+
+SEPARATOR = "─" * 24  # solid line between built-in and saved regions
+
+
+def pad_dropdown(combo):
+    """Give a Combobox's drop-down list a margin; ttk has no style option for it."""
+    popdown = combo.tk.eval(f"ttk::combobox::PopdownWindow {combo}")
+    margin = int(6 * combo.winfo_fpixels("1i") / 96)
+    combo.tk.call(f"{popdown}.f.l", "configure", "-borderwidth", margin, "-relief", "flat")
+
+
 class Panel(tk.Toplevel):
-    """Floating record button, preset list and close button next to the area."""
+    """Floating record button, preset list, folder and close buttons next to the area."""
 
     def __init__(self, app):
         super().__init__(app.root)
@@ -847,21 +879,55 @@ class Panel(tk.Toplevel):
             self, bg=HEAD, padx=4, pady=4, highlightthickness=1, highlightbackground="#94a3b8"
         )
         box.pack()
-        self.button = ttk.Button(box, command=app.toggle)
-        self.button.pack(side="left", fill="y")
+        px = self.winfo_fpixels("1i") / 96  # display scaling
+
+        def square(parent=box, side="left", **options):  # every button has the same size
+            slot = tk.Frame(parent, width=int(32 * px), height=int(28 * px), bg=HEAD)
+            slot.pack_propagate(False)
+            slot.pack(side=side)
+            button = ttk.Button(slot, **options)
+            button.pack(fill="both", expand=True)
+            return button
+
+        self.button = square(command=app.toggle)
+        # The preset list and the save button share a fixed width, so the panel never resizes.
+        middle = tk.Frame(box, height=int(28 * px), bg=HEAD)
         self.list = ttk.Combobox(
-            box, textvariable=app.preset, state="readonly", width=28, height=16
+            middle, textvariable=app.preset, state="readonly", width=28, height=16
         )
-        self.list.config(
-            postcommand=lambda: self.list.config(values=[*BUILTIN, *sorted(app.presets)])
-        )
+        self.list.config(postcommand=lambda: self.list.config(values=app.preset_names()))
         self.list.bind("<<ComboboxSelected>>", app.load_preset)
-        self.list.pack(side="left", padx=4)
-        ttk.Button(box, text="✕", width=3, command=app.toggle_panel).pack(side="left", fill="y")
+        pad_dropdown(self.list)
+        # Fits four-digit X, width and height (three-digit Y) beside the save button.
+        font = tkfont.nametofont("TkTextFont")  # the font a Combobox uses
+        longest = font.measure("X 8888, Y 888  ·  8888 × 8888")
+        middle.config(width=longest + int((20 + 36) * px))  # arrow and padding, then save button
+        middle.pack_propagate(False)
+        middle.pack(side="left", padx=4)
+        size = int(16 * px)
+        self.plus = [plus_icon("#30a46c", size), plus_icon("#e5484d", size)]  # idle, recording
+        self.save_button = square(
+            middle, "right", image=self.plus[0], command=lambda: app.save_preset(self)
+        )
+        self.save_button.master.pack_configure(padx=(4, 0))
+        self.list.pack(side="left", fill="both", expand=True)
+        app.inputs.append(self.save_button)  # locked while recording, like the main button
+        self.folder_button = square(image=app.icons[1], command=app.open_folder)
+        square(text="✕", command=app.toggle_panel)
         app.inputs.append(self.list)  # locked while recording
+
+    def offer_save(self, unsaved):
+        """Show the save button only while the area is not one of the saved regions."""
+        slot = self.save_button.master
+        if unsaved != bool(slot.winfo_manager()):
+            if unsaved:  # packed ahead of the list, which gives up the space
+                slot.pack(side="right", before=self.list, padx=(4, 0))
+            else:
+                slot.pack_forget()
 
     def paint(self):
         stop = self.app.rec is not None  # same marks as the main window button
+        self.save_button.config(image=self.plus[stop])
         self.button.config(image=self.app.marks[stop], style="Stop.TButton" if stop else "TButton")
 
     def reposition(self):
@@ -971,6 +1037,7 @@ class App:
             c = ttk.Combobox(box, textvariable=var, values=values, width=width, state="readonly")
             c.grid(row=row, column=col, columnspan=span, sticky="ew", pady=2, padx=(0, 8))
             self.inputs.append(c)
+            pad_dropdown(c)
             return c
 
         def button(box, text, cmd, **grid):
@@ -1003,7 +1070,7 @@ class App:
             row=2, column=0, columnspan=4, sticky="w", pady=4
         )
         label(region, "Preset", 3)
-        self.presetbox = combo(region, self.preset, [*BUILTIN, *sorted(self.presets)], 3, 1, 3)
+        self.presetbox = combo(region, self.preset, self.preset_names(), 3, 1, 3)
         self.presetbox.config(height=16)
         self.presetbox.bind("<<ComboboxSelected>>", self.load_preset)
         self.inputs.append(
@@ -1021,9 +1088,10 @@ class App:
         self.inputs.append(self.keybutton)
         ttk.Label(
             rec, text="Click the hotkey to rebind", foreground=MUTED, font=("Segoe UI", 8)
-        ).grid(row=2, column=0, columnspan=4, sticky="w")
+        ).grid(row=1, column=0, columnspan=4, sticky="w")
+        check(rec, "Show mouse cursor", self.cursor, 2)
 
-        av = section(3, "Audio & cursor")
+        av = section(3, "Audio")
         check(
             av,
             "Record system audio",
@@ -1042,7 +1110,6 @@ class App:
 
         d.config(postcommand=list_devices)
         d.bind("<<ComboboxSelected>>", self.sync_monitor)
-        check(av, "Show mouse cursor", self.cursor, 3)
 
         out = section(4, "Output")
         label(out, "Save to", 0)
@@ -1172,7 +1239,7 @@ class App:
             value=self.cfg.get("lock_area", not self.cfg.get("movable", False))
         )
         c = ttk.Checkbutton(rec, text="Lock area while recording", variable=self.lock_area)
-        c.grid(row=1, column=0, columnspan=4, sticky="w", pady=(4, 0))
+        c.grid(row=3, column=0, columnspan=4, sticky="w")
         self.inputs.append(c)
 
         self.snapshot = {}
@@ -1184,7 +1251,7 @@ class App:
         self.panel = Panel(self)
         self.panel.paint()
         self.sync_preset()
-        if self.cfg.get("panel"):
+        if self.cfg.get("panel", True):  # shown unless it was closed last time
             self.toggle_panel()
         root.bind_all("<KeyPress>", self.capture_key)
         for keys, handler in (("zZ", self.on_undo_key), ("yY", self.on_redo_key)):
@@ -1286,7 +1353,7 @@ class App:
             lock=self.lock_area.get(),
             panel=self.panel_on,
             hotkey=self.hotkey_text(),
-            presets=[*BUILTIN, *sorted(self.presets)],
+            presets=self.preset_names(),
         )
 
     def poll(self):
@@ -1338,21 +1405,27 @@ class App:
         if self.panel_on and self.panel:
             self.panel.reposition()
 
+    def preset_names(self):
+        saved = sorted(self.presets)
+        return [*BUILTIN, SEPARATOR, *saved] if saved else list(BUILTIN)
+
     def sync_preset(self):
-        """Show the preset's name, or the position and size in gray if the area is not one."""
+        """Show a saved region's name; otherwise the position and size in gray."""
         region, name = list(self.region), self.preset.get()
-        applied, shape = self.applied
-        current = region[2:] if name in BUILTIN else region  # built-ins only set the size
-        saved = name == applied and current == shape or self.presets.get(name) == region
+        # A saved region that was adjusted to fit the screen keeps its name too.
+        saved = name in self.presets and (
+            (name, region) == self.applied or self.presets[name] == region
+        )
         if not saved:
             match = next((n for n, r in self.presets.items() if r == region), None)
             x, y, w, h = region
             self.preset.set(match or f"X {x}, Y {y}  ·  {w} × {h}")
         shown = self.preset.get()
-        style = "TCombobox" if shown in BUILTIN or shown in self.presets else "Muted.TCombobox"
+        style = "TCombobox" if shown in self.presets else "Muted.TCombobox"
         self.presetbox.config(style=style)
         if self.panel:
             self.panel.list.config(style=style)
+            self.panel.offer_save(region not in self.presets.values())
 
     def remember(self, old):
         if tuple(old) != tuple(self.region):
@@ -1419,20 +1492,23 @@ class App:
             CONFIG.write_text(json.dumps(self.cfg, indent=2), "utf-8")
         except OSError as ex:
             self.status.set(f"Settings NOT saved: {ex}")
-        self.presetbox["values"] = [*BUILTIN, *sorted(self.presets)]
+        self.presetbox["values"] = self.preset_names()
 
-    def save_preset(self):
+    def save_preset(self, parent=None):
+        parent = parent or self.root
         self.apply_entries()
         name = simpledialog.askstring(
             "Save current region",
             "Preset name",
             initialvalue=self.preset.get() if self.preset.get() in self.presets else "",
+            parent=parent,
         )
         if name in BUILTIN:
             self.status.set("That name belongs to a built-in preset. Choose another.")
             return
         if name and (
-            name not in self.presets or messagebox.askyesno("Save preset", f"Replace “{name}”?")
+            name not in self.presets
+            or messagebox.askyesno("Save preset", f"Replace “{name}”?", parent=parent)
         ):
             self.presets[name] = list(self.region)
             self.preset.set(name)
@@ -1440,6 +1516,9 @@ class App:
             self.sync_preset()
 
     def load_preset(self, _=None):
+        if self.preset.get() == SEPARATOR:  # the divider is not a choice
+            self.sync_preset()
+            return
         name, old = self.preset.get(), self.region
         self.applied = (None, None)
         if name in BUILTIN:  # size only; keep the current position
@@ -1465,9 +1544,18 @@ class App:
         self.remember(old)
 
     def delete_preset(self):
-        if self.preset.get() in BUILTIN:
-            self.status.set("Built-in presets cannot be deleted.")
-        elif self.presets.pop(self.preset.get(), None):
+        name = self.preset.get()
+        if name not in self.presets:  # the field shows a position, not a saved region
+            self.status.set("Choose a saved region to delete.")
+            return
+        if messagebox.askyesno(
+            "Delete region",
+            f"Delete “{name}”? This cannot be undone.",
+            icon="warning",
+            default="no",
+            parent=self.root,
+        ):
+            self.presets.pop(name, None)
             self.save_config()
             self.sync_preset()
 

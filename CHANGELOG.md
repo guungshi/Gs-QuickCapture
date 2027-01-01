@@ -1,6 +1,10 @@
 # Changelog
 
-## 1.01 - 2026-12-30
+## 1.01 - 2027-01-01
+
+### Added
+- "Open folder" button on the floating panel
+- "Save current region" button on the floating panel, shown for unsaved areas
 
 ### Fixed
 - Border edges now line up with the recorded area
@@ -9,7 +13,12 @@
 - Border and floating panel now appear in screenshots when not recording
 
 ### Changed
+- Deleting a saved region now asks for confirmation
+- Updated the app icon so small sizes are easier to see on dark backgrounds
+- Saved regions are listed below a divider; built-in presets now show position and size instead of their name
+- The floating panel is shown by default
 - "Rounded" is disabled for thin borders
+- "Show mouse cursor" moved to Recording settings, above "Lock area while recording"; "Audio & cursor" is now "Audio"
 
 ## 1.00 - 2026-12-29
 
